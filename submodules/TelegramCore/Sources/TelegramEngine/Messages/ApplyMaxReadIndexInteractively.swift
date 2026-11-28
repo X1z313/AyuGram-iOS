@@ -103,7 +103,11 @@ func _internal_applyMaxReadIndexInteractively(transaction: Transaction, stateMan
             }
         }
     } else if index.id.peerId.namespace == Namespaces.Peer.CloudUser || index.id.peerId.namespace == Namespaces.Peer.CloudGroup || index.id.peerId.namespace == Namespaces.Peer.CloudChannel {
-        stateManager.notifyAppliedIncomingReadMessages([index.id])
+        // Keep the local read state in sync, but do not send the read acknowledgement
+        // to Telegram while Ghost Mode's Hide Read option is enabled.
+        if !AyuGhostSettings.hideRead {
+            stateManager.notifyAppliedIncomingReadMessages([index.id])
+        }
     }
 }
 

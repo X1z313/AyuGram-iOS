@@ -50,7 +50,11 @@ extension UpdateInterpreter {
             if previousState.pts >= pts {
                 Logger.shared.log("State", "channel \(peerId) (\((updatedState.peers[peerId] as? TelegramChannel)?.title ?? "nil")) skip old delete update")
             } else if previousState.pts + ptsCount == pts {
-                updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                // Preserve messages already cached on this device, but still advance pts
+                // so subsequent channel updates remain in sequence.
+                if !AyuGhostSettings.saveDeleted {
+                    updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                }
                 updatedState.updateChannelState(peerId, pts: pts)
             } else {
                 if channelRecovery.markGap(peerId) {

@@ -17,7 +17,11 @@ extension UpdateInterpreter {
     }
     
     mutating func applyDeleteMessages(_ updateDeleteMessagesData: Api.Update.Cons_updateDeleteMessages) {
-        updatedState.deleteMessagesWithGlobalIds(updateDeleteMessagesData.messages)
+        // Keep already-cached messages when Anti-Delete is enabled. This cannot recover
+        // messages that were never downloaded to this device before the deletion update.
+        if !AyuGhostSettings.saveDeleted {
+            updatedState.deleteMessagesWithGlobalIds(updateDeleteMessagesData.messages)
+        }
     }
     
     mutating func applyPinnedMessages(_ updatePinnedMessagesData: Api.Update.Cons_updatePinnedMessages) {

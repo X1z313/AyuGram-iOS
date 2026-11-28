@@ -12,11 +12,13 @@ private struct AyuGramSettingsState: Equatable {
     var hideTyping: Bool
     var hideOnline: Bool
     var hideRead: Bool
+    var saveDeleted: Bool
 
     init() {
         self.hideTyping = AyuGhostSettings.hideTyping
         self.hideOnline = AyuGhostSettings.hideOnline
         self.hideRead = AyuGhostSettings.hideRead
+        self.saveDeleted = AyuGhostSettings.saveDeleted
     }
 
     var ghostMode: Bool {
@@ -29,17 +31,20 @@ private final class AyuGramSettingsArguments {
     let updateHideTyping: (Bool) -> Void
     let updateHideOnline: (Bool) -> Void
     let updateHideRead: (Bool) -> Void
+    let updateAntiDelete: (Bool) -> Void
 
     init(
         updateGhostMode: @escaping (Bool) -> Void,
         updateHideTyping: @escaping (Bool) -> Void,
         updateHideOnline: @escaping (Bool) -> Void,
-        updateHideRead: @escaping (Bool) -> Void
+        updateHideRead: @escaping (Bool) -> Void,
+        updateAntiDelete: @escaping (Bool) -> Void
     ) {
         self.updateGhostMode = updateGhostMode
         self.updateHideTyping = updateHideTyping
         self.updateHideOnline = updateHideOnline
         self.updateHideRead = updateHideRead
+        self.updateAntiDelete = updateAntiDelete
     }
 }
 
@@ -51,6 +56,8 @@ private enum AyuGramSettingsEntry: ItemListNodeEntry {
     case online(Bool)
     case read(Bool)
     case privacyFooter
+    case antiDelete(Bool)
+    case antiDeleteFooter
 
     var section: ItemListSectionId {
         switch self {
@@ -58,6 +65,8 @@ private enum AyuGramSettingsEntry: ItemListNodeEntry {
             return 0
         case .typing, .online, .read, .privacyFooter:
             return 1
+        case .antiDelete, .antiDeleteFooter:
+            return 2
         }
     }
 
@@ -70,6 +79,8 @@ private enum AyuGramSettingsEntry: ItemListNodeEntry {
         case .online: return 4
         case .read: return 5
         case .privacyFooter: return 6
+        case .antiDelete: return 7
+        case .antiDeleteFooter: return 8
         }
     }
 
@@ -89,6 +100,10 @@ private enum AyuGramSettingsEntry: ItemListNodeEntry {
             if case let .read(other) = rhs { return value == other } else { return false }
         case .privacyFooter:
             if case .privacyFooter = rhs { return true } else { return false }
+        case let .antiDelete(value):
+            if case let .antiDelete(other) = rhs { return value == other } else { return false }
+        case .antiDeleteFooter:
+            if case .antiDeleteFooter = rhs { return true } else { return false }
         }
     }
 
@@ -113,6 +128,10 @@ private enum AyuGramSettingsEntry: ItemListNodeEntry {
             return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Hide Read Receipts", value: value, sectionId: self.section, style: .blocks, updated: arguments.updateHideRead)
         case .privacyFooter:
             return ItemListTextItem(presentationData: presentationData, text: .plain("Hide Read suppresses outgoing read acknowledgements for supported message-history paths. Some Telegram actions, such as forum-specific reads and secret-chat timers, may have different behavior."), sectionId: self.section)
+        case let .antiDelete(value):
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: "Anti-Delete", value: value, sectionId: self.section, style: .blocks, updated: arguments.updateAntiDelete)
+        case .antiDeleteFooter:
+            return ItemListTextItem(presentationData: presentationData, text: .plain("Keeps messages already cached on this device when Telegram sends a deletion update. It cannot restore messages that were never downloaded before deletion. Media retention and automatic expiry are not implemented yet."), sectionId: self.section)
         }
     }
 }
@@ -125,7 +144,9 @@ private func ayuGramSettingsEntries(state: AyuGramSettingsState) -> [AyuGramSett
         .typing(state.hideTyping),
         .online(state.hideOnline),
         .read(state.hideRead),
-        .privacyFooter
+        .privacyFooter,
+        .antiDelete(state.saveDeleted),
+        .antiDeleteFooter
     ]
 }
 
@@ -151,6 +172,10 @@ public func ayuGramSettingsController(context: AccountContext) -> ViewController
         },
         updateHideRead: { value in
             AyuGhostSettings.hideRead = value
+            updateState(nil)
+        },
+        updateAntiDelete: { value in
+            AyuGhostSettings.saveDeleted = value
             updateState(nil)
         }
     )

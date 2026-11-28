@@ -142,6 +142,12 @@ private func actionFromActivity(_ activity: PeerInputActivity?) -> Api.SendMessa
 }
 
 private func requestActivity(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, threadId: Int64?, activity: PeerInputActivity?) -> Signal<Void, NoError> {
+    // Hide outgoing input-activity updates. Keep cancellation requests flowing
+    // so Telegram can clear an activity that was sent before the setting changed.
+    if AyuGhostSettings.hideTyping, activity != nil {
+        return .complete()
+    }
+
     return postbox.transaction { transaction -> Signal<Void, NoError> in
         if let peer = transaction.getPeer(peerId) {
             if peerId == accountPeerId {

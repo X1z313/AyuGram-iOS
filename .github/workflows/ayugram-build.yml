@@ -5,7 +5,7 @@ on:
   pull_request:
     branches: [ayugram-ios]
   push:
-    branches: [ayugram-ios]
+    branches: [ayugram-ios, chatgpt/hide-typing]
     paths:
       - '.github/workflows/ayugram-build.yml'
       - 'build-system/Make/GenerateProfiles.py'

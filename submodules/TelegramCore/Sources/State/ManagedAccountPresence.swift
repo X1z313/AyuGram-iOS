@@ -53,7 +53,10 @@ private final class AccountPresenceManagerImpl {
             }, queue: self.queue)
             self.onlineTimer = timer
             timer.start()
-            request = self.network.request(Api.functions.account.updateStatus(offline: .boolFalse))
+            // Ghost Mode keeps the server-side presence offline while the app is active.
+            // The normal refresh timer remains enabled so changing the preference takes effect
+            // on the next presence refresh without requiring an app restart.
+            request = self.network.request(Api.functions.account.updateStatus(offline: .bool(AyuGhostSettings.hideOnline)))
         } else {
             self.onlineTimer?.invalidate()
             self.onlineTimer = nil

@@ -9,8 +9,11 @@ on:
     paths:
       - '.github/workflows/ayugram-build.yml'
       - 'build-system/Make/GenerateProfiles.py'
+      - 'Telegram/BUILD'
+      - 'Telegram/Telegram-iOS/Info.plist'
       - 'submodules/TelegramCore/Sources/**/*.swift'
       - 'submodules/SettingsUI/Sources/**/*.swift'
+      - 'submodules/TelegramUI/Sources/**/*.swift'
 
 permissions:
   contents: read

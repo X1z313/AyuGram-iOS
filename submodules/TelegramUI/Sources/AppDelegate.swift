@@ -346,6 +346,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
     private var recaptchaClientsBySiteKey: [String: Promise<RecaptchaClient>] = [:]
         
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AyuGramDebugLogger.shared.startNewLaunch()
+        AyuGramDebugLogger.shared.checkpoint(.appLaunchStarted)
+
         precondition(!testIsLaunched)
         testIsLaunched = true
         CrashReportCollector.shared.start()
@@ -563,12 +566,22 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
         
-        let baseAppBundleId = Bundle.main.bundleIdentifier!
+        AyuGramDebugLogger.shared.checkpoint(.appGroupCheckStarted)
+        guard let baseAppBundleId = Bundle.main.bundleIdentifier else {
+            AyuGramDebugLogger.shared.recordFailure(.bundleIdentifierUnavailable)
+            preconditionFailure("App bundle identifier is unavailable")
+        }
         let appGroupName = "group.\(baseAppBundleId)"
-        try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
-            BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
-        })
+        do {
+            try PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+                BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+            })
+        } catch {
+            AyuGramDebugLogger.shared.recordFailure(.appGroupConfigurationFailed, error: error)
+            preconditionFailure("Passcode environment configuration failed")
+        }
         let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
+        AyuGramDebugLogger.shared.checkpoint(.appGroupCheckCompleted)
         
         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
         self.buildConfig = buildConfig
@@ -692,6 +705,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         )
         
         guard let appGroupUrl = maybeAppGroupUrl else {
+            AyuGramDebugLogger.shared.recordFailure(.appGroupContainerUnavailable)
             self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
             return true
         }
@@ -726,7 +740,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
         
         let deviceSpecificEncryptionParameters = BuildConfig.deviceSpecificEncryptionParameters(rootPath, baseAppBundleId: baseAppBundleId)
-        let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key)!, salt: ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt)!)
+        guard let encryptionKey = ValueBoxEncryptionParameters.Key(data: deviceSpecificEncryptionParameters.key),
+              let encryptionSalt = ValueBoxEncryptionParameters.Salt(data: deviceSpecificEncryptionParameters.salt) else {
+            AyuGramDebugLogger.shared.recordFailure(.encryptionParametersInvalid)
+            preconditionFailure("Device encryption parameters are invalid")
+        }
+        let encryptionParameters = ValueBoxEncryptionParameters(forceEncryptionIfNoSet: false, key: encryptionKey, salt: encryptionSalt)
         
         TempBox.initializeShared(basePath: rootPath, processType: "app", launchSpecificId: Int64.random(in: Int64.min ... Int64.max))
         
@@ -734,7 +753,10 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         var writeAbilityTestSuccess = true
         if let testFile = ManagedFile(queue: nil, path: writeAbilityTestFile.path, mode: .readwrite) {
             let bufferSize = 128 * 1024
-            let randomBuffer = malloc(bufferSize)!
+            guard let randomBuffer = malloc(bufferSize) else {
+                AyuGramDebugLogger.shared.recordFailure(.storageTestBufferAllocationFailed)
+                preconditionFailure("Unable to allocate storage test buffer")
+            }
             defer {
                 free(randomBuffer)
             }
@@ -755,6 +777,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
         
         if !writeAbilityTestSuccess {
+            AyuGramDebugLogger.shared.recordFailure(.storageWriteTestFailed)
             let alertController = UIAlertController(title: nil, message: "The device does not have sufficient free space.", preferredStyle: .alert)
             alertController.addAction(UIAlertAction(title: "OK", style: .default, handler: { _ in
                 preconditionFailure()
@@ -1057,6 +1080,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             }
         })
         
+        AyuGramDebugLogger.shared.checkpoint(.accountManagerStarted)
         let accountManager: AccountManager<TelegramAccountManagerTypes> = setupAccountManager(basePath: rootPath + "/accounts-metadata", isTemporary: false, isReadOnly: false, useCaches: true, removeDatabaseOnError: true, resetLocalSecrets: {
             try resetWalletLocalSecrets()
         })
@@ -1265,6 +1289,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 return sharedContext.currentPresentationData.with({ $0 })
             })
             let sharedApplicationContext = SharedApplicationContext(sharedContext: sharedContext, notificationManager: notificationManager, wakeupManager: wakeupManager)
+            AyuGramDebugLogger.shared.checkpoint(.applicationContextCreated)
             sharedApplicationContext.sharedContext.mediaManager.overlayMediaManager.attachOverlayMediaController(sharedApplicationContext.overlayMediaController)
             
             return accountManager.transaction { transaction -> (SharedApplicationContext, LoggingSettings) in
@@ -1413,6 +1438,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 |> filter { $0 }
                 |> take(1)
                 |> deliverOnMainQueue).start(next: { _ in
+                    AyuGramDebugLogger.shared.checkpoint(.rootControllerReady)
                     let readyTime = CFAbsoluteTimeGetCurrent() - startTime
                     if readyTime > 0.5 {
                         print("Application: context took \(readyTime) to become ready")
@@ -1516,6 +1542,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 |> filter { $0 }
                 |> take(1)
                 |> deliverOnMainQueue).start(next: { _ in
+                    AyuGramDebugLogger.shared.checkpoint(.rootControllerReady)
                     progressDisposable.dispose()
                     self.mainWindow.present(context.rootController, on: .root)
                 }))
@@ -1810,7 +1837,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
 
         self.mainWindow?.updateDeviceMetrics()
-        self.window?.makeKeyAndVisible()
+        if let window = self.window {
+            window.makeKeyAndVisible()
+            AyuGramDebugLogger.shared.checkpoint(.windowVisible)
+        } else {
+            AyuGramDebugLogger.shared.recordFailure(.windowUnavailable)
+        }
 
         for context in connectionOptions.urlContexts {
             let url = context.url

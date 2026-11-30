@@ -101,6 +101,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
     }
     
     private var validLayout: ContainerViewLayout?
+    private var ghostModeButtonVisibilityObserver: NSObjectProtocol?
     
     public let context: AccountContext
     private let controlsHistoryPreload: Bool
@@ -371,6 +372,7 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             location: self.location,
             parentController: self,
             hideNetworkActivityStatus: self.hideNetworkActivityStatus,
+            showGhostModeButton: !previewing,
             containerNode: self.chatListDisplayNode.mainContainerNode,
             isReorderingTabs: self.isReorderingTabsValue.get(),
             storyPostingAvailable: self.storyPostingAvailabilityValue.get() |> map { availability -> Bool in
@@ -844,6 +846,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             self.globalControlPanelsContextState = state
             self.requestLayout(transition: .animated(duration: 0.4, curve: .spring))
         })
+        self.ghostModeButtonVisibilityObserver = NotificationCenter.default.addObserver(
+            forName: AyuGhostSettings.ghostModeButtonVisibilityDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.updateGhostModeButton()
+        }
     }
 
     required public init(coder aDecoder: NSCoder) {
@@ -878,6 +887,9 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
             disposable.dispose()
         }
         self.globalControlPanelsContextStateDisposable?.dispose()
+        if let ghostModeButtonVisibilityObserver = self.ghostModeButtonVisibilityObserver {
+            NotificationCenter.default.removeObserver(ghostModeButtonVisibilityObserver)
+        }
     }
     
     private func updateNavigationMetadata() {
@@ -3614,6 +3626,13 @@ public class ChatListControllerImpl: TelegramBaseController, ChatListController 
         if let navigationBarView = self.chatListDisplayNode.navigationBarView.view as? ChatListNavigationBar.View {
             navigationBarView.updateStoryUploadProgress(storyUploadProgress: self.storyUploadProgress)
         }
+    }
+
+    func updateGhostModeButton() {
+        guard let layout = self.validLayout else {
+            return
+        }
+        self.updateLayout(layout: layout, transition: .immediate)
     }
     
     public func scrollToStories(peerId: EnginePeer.Id? = nil) {
@@ -6856,6 +6875,7 @@ private final class ChatListLocationContext {
     let context: AccountContext
     let location: ChatListControllerLocation
     weak var parentController: ChatListControllerImpl?
+    private let showGhostModeButton: Bool
     
     private var proxyUnavailableTooltipController: TooltipController?
     private var didShowProxyUnavailableTooltipController = false
@@ -6875,6 +6895,21 @@ private final class ChatListLocationContext {
         var result: [NavigationBarComponent.Button] = []
         if let rightButton = self.rightButton {
             result.append(rightButton)
+        }
+        if self.showGhostModeButton, AyuGhostSettings.showGhostModeButton, case .chatList(.root) = self.location {
+            let enabled = AyuGhostSettings.ghostModeEnabled
+            result.append(NavigationBarComponent.Button(
+                id: "ayuGhostMode",
+                content: .text(title: "👻", isBold: enabled),
+                tint: enabled ? .accent : .generic,
+                overflow: NavigationBarComponent.OverflowInfo(title: "Ghost Mode", iconName: nil, priority: 1),
+                action: { [weak self] _ in
+                    AyuGhostSettings.ghostModeEnabled = !AyuGhostSettings.ghostModeEnabled
+                    self?.parentController?.updateGhostModeButton()
+                },
+                accessibilityValue: enabled ? "On" : "Off",
+                accessibilityLabel: "Ghost Mode"
+            ))
         }
         if let storyButton = self.storyButton {
             result.append(storyButton)
@@ -6907,6 +6942,7 @@ private final class ChatListLocationContext {
         location: ChatListControllerLocation,
         parentController: ChatListControllerImpl,
         hideNetworkActivityStatus: Bool,
+        showGhostModeButton: Bool = false,
         containerNode: ChatListContainerNode,
         isReorderingTabs: Signal<Bool, NoError>,
         storyPostingAvailable: Signal<Bool, NoError>
@@ -6914,6 +6950,7 @@ private final class ChatListLocationContext {
         self.context = context
         self.location = location
         self.parentController = parentController
+        self.showGhostModeButton = showGhostModeButton
         
         let hasProxy = context.sharedContext.accountManager.sharedData(keys: [SharedDataKeys.proxySettings])
         |> map { sharedData -> (Bool, Bool) in

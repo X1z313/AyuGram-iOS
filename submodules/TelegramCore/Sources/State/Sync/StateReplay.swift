@@ -409,8 +409,12 @@ final class ReplayContext {
                     self.applyDeleteEphemeralMessages(peerId, ids)
                 case let .DeleteMessagesWithGlobalIds(ids):
                     self.applyDeleteMessagesWithGlobalIds(ids)
+                case let .MarkMessagesDeletedWithGlobalIds(ids):
+                    self.applyMarkMessagesDeletedWithGlobalIds(ids)
                 case let .DeleteMessages(ids):
                     self.applyDeleteMessages(ids)
+                case let .MarkMessagesDeleted(ids):
+                    self.applyMarkMessagesDeleted(ids)
                 case let .UpdateMinAvailableMessage(id):
                     self.applyUpdateMinAvailableMessage(id)
                 case let .UpdatePeerChatInclusion(peerId, groupId, changedGroup):

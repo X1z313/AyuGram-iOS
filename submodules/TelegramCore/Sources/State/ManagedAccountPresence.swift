@@ -15,6 +15,7 @@ private final class AccountPresenceManagerImpl {
     private var shouldKeepOnlinePresenceDisposable: Disposable?
     private let currentRequestDisposable = MetaDisposable()
     private var onlineTimer: SignalKitTimer?
+    private var onlineStatusObserver: NSObjectProtocol?
     
     private var wasOnline: Bool = false
     
@@ -33,6 +34,21 @@ private final class AccountPresenceManagerImpl {
                 self.updatePresence(value)
             }
         })
+        self.onlineStatusObserver = NotificationCenter.default.addObserver(
+            forName: AyuGhostSettings.onlineStatusDidChange,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else {
+                return
+            }
+            self.queue.async {
+                guard self.wasOnline else {
+                    return
+                }
+                self.updatePresence(true)
+            }
+        }
     }
     
     deinit {
@@ -40,9 +56,15 @@ private final class AccountPresenceManagerImpl {
         self.shouldKeepOnlinePresenceDisposable?.dispose()
         self.currentRequestDisposable.dispose()
         self.onlineTimer?.invalidate()
+        if let onlineStatusObserver = self.onlineStatusObserver {
+            NotificationCenter.default.removeObserver(onlineStatusObserver)
+        }
     }
     
     private func updatePresence(_ isOnline: Bool) {
+        self.onlineTimer?.invalidate()
+        self.onlineTimer = nil
+
         let request: Signal<Api.Bool, MTRpcError>
         if isOnline {
             let timer = SignalKitTimer(timeout: 30.0, repeat: false, completion: { [weak self] in
@@ -53,13 +75,8 @@ private final class AccountPresenceManagerImpl {
             }, queue: self.queue)
             self.onlineTimer = timer
             timer.start()
-            // Ghost Mode keeps the server-side presence offline while the app is active.
-            // The normal refresh timer remains enabled so changing the preference takes effect
-            // on the next presence refresh without requiring an app restart.
             request = self.network.request(Api.functions.account.updateStatus(offline: AyuGhostSettings.hideOnline ? .boolTrue : .boolFalse))
         } else {
-            self.onlineTimer?.invalidate()
-            self.onlineTimer = nil
             request = self.network.request(Api.functions.account.updateStatus(offline: .boolTrue))
         }
         self.isPerformingUpdate.set(true)

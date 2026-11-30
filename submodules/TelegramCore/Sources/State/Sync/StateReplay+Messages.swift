@@ -294,7 +294,7 @@ extension ReplayContext {
                 guard !message.attributes.contains(where: { $0 is AyuDeletedMessageAttribute }) else {
                     return .skip
                 }
-                return .update(message.withUpdatedAttributes(message.attributes + [AyuDeletedMessageAttribute()]))
+                return .update(StoreMessage(updating: message, attributes: message.attributes + [AyuDeletedMessageAttribute()], tags: message.tags))
             }
         }
     }

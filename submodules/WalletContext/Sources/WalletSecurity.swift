@@ -365,7 +365,7 @@ public func setWalletProtectionEnabled(_ enabled: Bool, session: PasscodeSession
     guard try credentials.protectionSettings().enabled != enabled else {
         return
     }
-    if enabled {
+    if enabled && PasscodeEnvironment.shared.allowsAutomaticKeychainCleanup {
         try credentials.resumeCleanup()
     }
     try credentials.setProtectionEnabled(enabled, session: session)

@@ -1,4 +1,5 @@
 import Foundation
+import BuildConfig
 
 final class AyuGramDebugLogger {
     enum Checkpoint: String {
@@ -16,6 +17,7 @@ final class AyuGramDebugLogger {
         case appGroupConfigurationFailed = "APP_GROUP_CONFIGURATION_FAILED"
         case appGroupContainerUnavailable = "APP_GROUP_CONTAINER_UNAVAILABLE"
         case encryptionParametersInvalid = "ENCRYPTION_PARAMETERS_INVALID"
+        case tempKeyUnavailable = "TEMPKEY_UNAVAILABLE"
         case storageTestBufferAllocationFailed = "STORAGE_TEST_BUFFER_ALLOCATION_FAILED"
         case storageWriteTestFailed = "STORAGE_WRITE_TEST_FAILED"
         case windowUnavailable = "WINDOW_UNAVAILABLE"
@@ -101,6 +103,51 @@ final class AyuGramDebugLogger {
 
     func recordUncaughtException() {
         self.write("UNCAUGHT_NS_EXCEPTION")
+    }
+
+    /// Free-form diagnostic line. Callers must only pass non-secret values.
+    func note(_ message: String) {
+        self.write(message)
+    }
+
+    func recordAppGroupResolution(_ resolution: AppGroupResolution) {
+        let fallback = resolution.fallbackEvaluated ? (resolution.fallbackContainerAvailable ? "yes" : "no") : "skipped"
+        self.write("APP_GROUP_RESOLUTION requested=\(resolution.identifier) source=\(resolution.source) bundleCandidate=\(resolution.bundleCandidate) bundleContainer=\(resolution.bundleCandidateContainerAvailable ? "yes" : "no") fallbackContainer=\(fallback)")
+    }
+
+    /// Logs the group names granted by the embedded provisioning profile. Names only.
+    func recordSigningApplicationGroups() {
+        guard let path = Bundle.main.path(forResource: "embedded", ofType: "mobileprovision"),
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8)),
+              start.lowerBound < end.upperBound,
+              let plist = try? PropertyListSerialization.propertyList(from: data.subdata(in: start.lowerBound ..< end.upperBound), options: [], format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any] else {
+            self.write("SIGNING_PROFILE_GROUPS unavailable")
+            return
+        }
+        let groups = (entitlements["com.apple.security.application-groups"] as? [String]) ?? []
+        let keychainGroups = (entitlements["keychain-access-groups"] as? [String]) ?? []
+        let hasWildcard = keychainGroups.contains(where: { $0.hasSuffix(".*") })
+        self.write("SIGNING_PROFILE_GROUPS applicationGroups=[\(groups.joined(separator: ","))] keychainGroupCount=\(keychainGroups.count) keychainWildcard=\(hasWildcard ? "yes" : "no")")
+    }
+
+    /// Existence checks only; nothing is read, opened or modified.
+    func recordContainerState(rootPath: String, bundleDerivedGroup: Bool) {
+        let fileManager = FileManager.default
+        let containerPath = (rootPath as NSString).deletingLastPathComponent
+        var foreignDirectories = 0
+        if let names = try? fileManager.contentsOfDirectory(atPath: containerPath) {
+            for name in names where !name.hasPrefix(".") && name != "telegram-data" && name != "Library" {
+                var isDirectory: ObjCBool = false
+                if fileManager.fileExists(atPath: containerPath + "/" + name, isDirectory: &isDirectory), isDirectory.boolValue {
+                    foreignDirectories += 1
+                }
+            }
+        }
+        func exists(_ path: String) -> String { return fileManager.fileExists(atPath: path) ? "yes" : "no" }
+        self.write("CONTAINER_STATE bundleDerivedGroup=\(bundleDerivedGroup ? "yes" : "no") telegramData=\(exists(rootPath)) accountsMetadata=\(exists(rootPath + "/accounts-metadata")) tempkey=\(exists(rootPath + "/.tempkey")) foreignDirectories=\(foreignDirectories)")
     }
 
     private func write(_ event: String) {

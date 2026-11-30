@@ -169,19 +169,33 @@ final class AccountManagerImpl<Types: AccountManagerTypes> {
                 postboxLog("decode atomic state error: \(e)")
                 postboxLogSync()
                 
-                if removeDatabaseOnError {
-                    let _ = try? FileManager.default.removeItem(atPath: self.atomicStatePath)
-                }
                 preconditionFailure()
             }
-        } catch let e {
+        } catch let e as NSError {
             postboxLog("load atomic state error: \(e)")
             postboxLogSync()
             
-            if removeDatabaseOnError {
+            let isMissingAtomicState = e.domain == NSCocoaErrorDomain
+                && (e.code == NSFileNoSuchFileError || e.code == NSFileReadNoSuchFileError)
+            if isMissingAtomicState {
                 var legacyRecordDict: [AccountRecordId: AccountRecord<Types.Attribute>] = [:]
                 for record in self.legacyRecordTable.getRecords() {
                     legacyRecordDict[record.id] = record
+                }
+                if legacyRecordDict.isEmpty {
+                    let rootPath = URL(fileURLWithPath: self.basePath).deletingLastPathComponent()
+                    do {
+                        let rootContents = try FileManager.default.contentsOfDirectory(atPath: rootPath.path)
+                        if rootContents.contains(where: { $0.hasPrefix("account-") }) {
+                            postboxLog("AccountManager: account storage exists without recoverable records; refusing initialization")
+                            postboxLogSync()
+                            preconditionFailure()
+                        }
+                    } catch {
+                        postboxLog("AccountManager: cannot inspect account storage during legacy recovery")
+                        postboxLogSync()
+                        preconditionFailure()
+                    }
                 }
                 self.currentAtomicState = AccountManagerAtomicState(records: legacyRecordDict, currentRecordId: self.legacyMetadataTable.getCurrentAccountId(), currentAuthRecord: self.legacyMetadataTable.getCurrentAuthAccount(), accessChallengeData: self.legacyMetadataTable.getAccessChallengeData())
                 self.syncAtomicStateToFile()

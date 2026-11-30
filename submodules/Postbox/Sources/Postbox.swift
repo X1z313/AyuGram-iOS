@@ -1551,6 +1551,120 @@ public enum PostboxResult {
     case error
 }
 
+private func installStandalonePostboxUpgrade(
+    updatedPath: String,
+    dbBasePath: String,
+    expectedVersion: Int32,
+    queue: Queue,
+    isTemporary: Bool,
+    isReadOnly: Bool,
+    useCaches: Bool,
+    encryptionParameters: ValueBoxEncryptionParameters,
+    upgradeProgress: (Float) -> Void,
+    currentValueBox: SqliteValueBox
+) -> SqliteValueBox? {
+    let fileManager = FileManager.default
+    let currentURL = URL(fileURLWithPath: dbBasePath).standardizedFileURL
+    let updatedURL = URL(fileURLWithPath: updatedPath).standardizedFileURL
+    guard currentURL != updatedURL,
+          currentURL.deletingLastPathComponent() == updatedURL.deletingLastPathComponent() else {
+        postboxLog("Refusing standalone Postbox upgrade outside the database directory")
+        return nil
+    }
+
+    var stagedDatabaseIsDirectory = ObjCBool(false)
+    let stagedDatabasePath = updatedURL.appendingPathComponent("db_sqlite").path
+    guard fileManager.fileExists(atPath: stagedDatabasePath, isDirectory: &stagedDatabaseIsDirectory),
+          !stagedDatabaseIsDirectory.boolValue else {
+        postboxLog("Standalone Postbox upgrade produced no database file")
+        return nil
+    }
+
+    guard let stagedValueBox = SqliteValueBox(
+        basePath: updatedURL.path,
+        queue: queue,
+        isTemporary: isTemporary,
+        isReadOnly: true,
+        useCaches: false,
+        removeDatabaseOnError: false,
+        encryptionParameters: encryptionParameters,
+        upgradeProgress: { _ in }
+    ) else {
+        postboxLog("Could not verify standalone Postbox upgrade database")
+        return nil
+    }
+    let stagedVersion = MetadataTable(valueBox: stagedValueBox, table: MetadataTable.tableSpec(0), useCaches: false).userVersion()
+    stagedValueBox.internalClose()
+    guard stagedVersion == expectedVersion else {
+        postboxLog("Standalone Postbox upgrade database has an unexpected version")
+        return nil
+    }
+
+    let backupPath = currentURL.path + ".pre-upgrade-" + UUID().uuidString
+    guard !fileManager.fileExists(atPath: backupPath) else {
+        postboxLog("Standalone Postbox upgrade backup path already exists")
+        return nil
+    }
+
+    currentValueBox.internalClose()
+    do {
+        try fileManager.moveItem(at: currentURL, to: URL(fileURLWithPath: backupPath))
+    } catch {
+        postboxLog("Could not preserve original Postbox database before upgrade: \(error)")
+        return nil
+    }
+
+    let restoreOriginalDatabase = {
+        if fileManager.fileExists(atPath: currentURL.path) {
+            let failedUpgradePath = currentURL.path + ".failed-upgrade-" + UUID().uuidString
+            do {
+                try fileManager.moveItem(atPath: currentURL.path, toPath: failedUpgradePath)
+            } catch {
+                postboxLog("Could not preserve failed Postbox upgrade database; original remains at \(backupPath): \(error)")
+                return
+            }
+        }
+        do {
+            try fileManager.moveItem(at: URL(fileURLWithPath: backupPath), to: currentURL)
+        } catch {
+            postboxLog("Could not restore original Postbox database; it remains at \(backupPath): \(error)")
+        }
+    }
+
+    do {
+        try fileManager.moveItem(at: updatedURL, to: currentURL)
+    } catch {
+        postboxLog("Could not install standalone Postbox upgrade: \(error)")
+        restoreOriginalDatabase()
+        return nil
+    }
+
+    guard let updatedValueBox = SqliteValueBox(
+        basePath: currentURL.path,
+        queue: queue,
+        isTemporary: isTemporary,
+        isReadOnly: isReadOnly,
+        useCaches: useCaches,
+        removeDatabaseOnError: false,
+        encryptionParameters: encryptionParameters,
+        upgradeProgress: upgradeProgress
+    ) else {
+        postboxLog("Could not open installed standalone Postbox upgrade")
+        restoreOriginalDatabase()
+        return nil
+    }
+    let installedVersion = MetadataTable(valueBox: updatedValueBox, table: MetadataTable.tableSpec(0), useCaches: false).userVersion()
+    guard installedVersion == expectedVersion else {
+        updatedValueBox.internalClose()
+        postboxLog("Installed standalone Postbox upgrade has an unexpected version")
+        restoreOriginalDatabase()
+        return nil
+    }
+
+    postboxLog("Standalone Postbox upgrade installed; original database retained at \(backupPath)")
+    return updatedValueBox
+}
+
 func debugSaveState(basePath: String, name: String) {
     let path = basePath + name
     let _ = try? FileManager.default.removeItem(atPath: path)
@@ -1640,20 +1754,17 @@ public func openPostbox(basePath: String, seedConfiguration: SeedConfiguration, 
                     if userVersion != currentUserVersion {
                         if isTemporary {
                             postboxLog("openPostbox, isTemporary = true, not upgrading")
+                            valueBox.internalClose()
+                            postboxLogSync()
                             subscriber.putNext(.error)
                             return
                         } else {
                             if userVersion > currentUserVersion {
-                                postboxLog("Version \(userVersion) is newer than supported")
-                                assertionFailure("Version \(userVersion) is newer than supported")
-                                valueBox.drop()
-                                guard let updatedValueBox = SqliteValueBox(basePath: dbBasePath, queue: queue, isTemporary: isTemporary, isReadOnly: isReadOnly, useCaches: useCaches, removeDatabaseOnError: removeDatabaseOnError, encryptionParameters: encryptionParameters, upgradeProgress: { progress in
-                                    subscriber.putNext(.upgrading(progress))
-                                }) else {
-                                    subscriber.putNext(.error)
-                                    return
-                                }
-                                valueBox = updatedValueBox
+                                postboxLog("Refusing to open Postbox version \(userVersion); supported version is \(currentUserVersion)")
+                                valueBox.internalClose()
+                                postboxLogSync()
+                                subscriber.putNext(.error)
+                                return
                             } else {
                                 if let operation = registeredUpgrades()[userVersion] {
                                     switch operation {
@@ -1668,30 +1779,43 @@ public func openPostbox(basePath: String, seedConfiguration: SeedConfiguration, 
                                                 subscriber.putNext(.upgrading(progress))
                                             })
                                             if let updatedPath = updatedPath {
-                                                valueBox.internalClose()
-                                                let _ = try? FileManager.default.removeItem(atPath: dbBasePath)
-                                                let _ = try? FileManager.default.moveItem(atPath: updatedPath, toPath: dbBasePath)
-                                                guard let updatedValueBox = SqliteValueBox(basePath: dbBasePath, queue: queue, isTemporary: isTemporary, isReadOnly: isReadOnly, useCaches: useCaches, removeDatabaseOnError: removeDatabaseOnError, encryptionParameters: encryptionParameters, upgradeProgress: { progress in
-                                                    subscriber.putNext(.upgrading(progress))
-                                                }) else {
+                                                guard let updatedValueBox = installStandalonePostboxUpgrade(
+                                                    updatedPath: updatedPath,
+                                                    dbBasePath: dbBasePath,
+                                                    expectedVersion: userVersion + 1,
+                                                    queue: queue,
+                                                    isTemporary: isTemporary,
+                                                    isReadOnly: isReadOnly,
+                                                    useCaches: useCaches,
+                                                    encryptionParameters: encryptionParameters,
+                                                    upgradeProgress: { progress in
+                                                        subscriber.putNext(.upgrading(progress))
+                                                    },
+                                                    currentValueBox: valueBox
+                                                ) else {
+                                                    postboxLogSync()
                                                     subscriber.putNext(.error)
                                                     return
                                                 }
                                                 valueBox = updatedValueBox
+                                            } else {
+                                                let migratedVersion = MetadataTable(valueBox: valueBox, table: MetadataTable.tableSpec(0), useCaches: false).userVersion()
+                                                guard migratedVersion == userVersion + 1 else {
+                                                    postboxLog("Standalone Postbox migration did not produce an updated database")
+                                                    valueBox.internalClose()
+                                                    postboxLogSync()
+                                                    subscriber.putNext(.error)
+                                                    return
+                                                }
                                             }
                                     }
                                     continue loop
                                 } else {
-                                    assertionFailure("Couldn't find any upgrade for \(userVersion)")
-                                    postboxLog("Couldn't find any upgrade for \(userVersion)")
-                                    valueBox.drop()
-                                    guard let updatedValueBox = SqliteValueBox(basePath: dbBasePath, queue: queue, isTemporary: isTemporary, isReadOnly: isReadOnly, useCaches: useCaches, removeDatabaseOnError: removeDatabaseOnError, encryptionParameters: encryptionParameters, upgradeProgress: { progress in
-                                        subscriber.putNext(.upgrading(progress))
-                                    }) else {
-                                        subscriber.putNext(.error)
-                                        return
-                                    }
-                                    valueBox = updatedValueBox
+                                    postboxLog("Refusing to open Postbox version \(userVersion); no migration is registered")
+                                    valueBox.internalClose()
+                                    postboxLogSync()
+                                    subscriber.putNext(.error)
+                                    return
                                 }
                             }
                         }

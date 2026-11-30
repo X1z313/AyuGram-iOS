@@ -52,6 +52,12 @@ final class PasscodeKeychainScopeTests: XCTestCase {
         return environment
     }
 
+    func testKeychainAccessGroupIsDistinctFromAppGroup() {
+        XCTAssertTrue(PasscodeEnvironment.isValidKeychainAccessGroup("TEAMID.org.telegram.app", forAppGroupIdentifier: "group.org.telegram.app"))
+        XCTAssertFalse(PasscodeEnvironment.isValidKeychainAccessGroup("group.org.telegram.app", forAppGroupIdentifier: "group.org.telegram.app"))
+        XCTAssertFalse(PasscodeEnvironment.isValidKeychainAccessGroup("TEAMID.org.telegram.other", forAppGroupIdentifier: "group.org.telegram.app"))
+    }
+
     private func query(service: String, account: String) -> [String: Any] {
         return [
             kSecClass as String: kSecClassGenericPassword,

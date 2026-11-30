@@ -388,14 +388,14 @@ private class ReplyThreadHistoryContextImpl {
                 }
             }
 
-            if let subPeerId {
+            if AyuGhostSettings.hideRead {
+                strongSelf.readDisposable.set(nil)
+            } else if let subPeerId {
                 let signal = strongSelf.account.network.request(Api.functions.messages.readSavedHistory(parentPeer: inputPeer, peer: subPeerId, maxId: messageIndex.id.id))
                 |> `catch` { _ -> Signal<Api.Bool, NoError> in
                     return .single(.boolFalse)
                 }
                 |> ignoreValues
-                if revalidate {
-                }
                 strongSelf.readDisposable.set(signal.start())
             } else {
                 var signal = strongSelf.account.network.request(Api.functions.messages.readDiscussion(peer: inputPeer, msgId: Int32(clamping: threadId), readMaxId: messageIndex.id.id))

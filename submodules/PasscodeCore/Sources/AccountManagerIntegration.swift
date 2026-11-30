@@ -62,9 +62,9 @@ private func resolveAccessChallenge(_ current: PostboxAccessChallengeData?, allo
 }
 
 @available(macOS 10.15, *)
-public func setupAccountManager<Types: AccountManagerTypes>(basePath: String, isTemporary: Bool, isReadOnly: Bool, useCaches: Bool, removeDatabaseOnError: Bool, resetLocalSecrets: (() throws -> Void)? = nil) -> AccountManager<Types> {
+public func setupAccountManager<Types: AccountManagerTypes>(basePath: String, isTemporary: Bool, isReadOnly: Bool, useCaches: Bool, removeDatabaseOnError: Bool, resetLocalSecrets: (() throws -> Void)? = nil, allowLocalSecretsReset: Bool = true) -> AccountManager<Types> {
     let isMainProcess = PasscodeEnvironment.shared.isMainApp
-    let canReset = isMainProcess && !isTemporary && !isReadOnly
+    let canReset = isMainProcess && !isTemporary && !isReadOnly && allowLocalSecretsReset
     precondition(!canReset || resetLocalSecrets != nil)
 
     return AccountManager(
@@ -85,7 +85,7 @@ public func setupAccountManager<Types: AccountManagerTypes>(basePath: String, is
                 return try resolveAccessChallenge(current, allowMigration: allowMigration)
             },
             finishInitialization: {
-                if isMainProcess {
+                if isMainProcess && PasscodeEnvironment.shared.allowsAutomaticKeychainCleanup {
                     try PasscodeCredentialStore.shared.resumeCleanup()
                 }
             }

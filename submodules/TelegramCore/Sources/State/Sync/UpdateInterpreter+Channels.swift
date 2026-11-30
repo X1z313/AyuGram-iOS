@@ -50,7 +50,11 @@ extension UpdateInterpreter {
             if previousState.pts >= pts {
                 Logger.shared.log("State", "channel \(peerId) (\((updatedState.peers[peerId] as? TelegramChannel)?.title ?? "nil")) skip old delete update")
             } else if previousState.pts + ptsCount == pts {
-                updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                if AyuGhostSettings.saveDeleted {
+                    updatedState.markMessagesDeleted(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                } else {
+                    updatedState.deleteMessages(messages.map({ MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: $0) }))
+                }
                 updatedState.updateChannelState(peerId, pts: pts)
             } else {
                 if channelRecovery.markGap(peerId) {

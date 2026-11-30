@@ -14,12 +14,14 @@ public struct PasscodeConfiguration: Equatable, Sendable {
     public let processRole: ProcessRole
     public let biometricKeychainService: String?
     public let keychainScope: String?
+    public let allowAutomaticKeychainCleanup: Bool
 
-    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil) {
+    public init(appGroupIdentifier: String, processRole: ProcessRole, biometricKeychainService: String? = nil, keychainScope: String? = nil, allowAutomaticKeychainCleanup: Bool = true) {
         self.appGroupIdentifier = appGroupIdentifier
         self.processRole = processRole
         self.biometricKeychainService = biometricKeychainService
         self.keychainScope = keychainScope
+        self.allowAutomaticKeychainCleanup = allowAutomaticKeychainCleanup
     }
 }
 
@@ -28,14 +30,27 @@ public final class PasscodeEnvironment: @unchecked Sendable {
 
     private let mutex = NSLock()
     private var configuration: PasscodeConfiguration?
+    private var resolveSharedKeychainAccessGroup: (() -> String?)?
     private var resolvePrivateAccessGroup: (() -> String?)?
     private var resolvedPrivateAccessGroup: String?
+    private var diagnosticsHandler: ((String) -> Void)?
+    private var tracedEvents = Set<String>()
 
     init() {
         
     }
 
-    public func configure(_ configuration: PasscodeConfiguration, privateAccessGroup: (() -> String?)? = nil) throws {
+    static func isValidKeychainAccessGroup(_ group: String, forAppGroupIdentifier appGroupIdentifier: String) -> Bool {
+        guard appGroupIdentifier.hasPrefix("group."),
+              appGroupIdentifier.count > "group.".count,
+              !group.isEmpty,
+              !group.hasPrefix("group.") else {
+            return false
+        }
+        return group.hasSuffix("." + appGroupIdentifier.dropFirst("group.".count))
+    }
+
+    public func configure(_ configuration: PasscodeConfiguration, sharedKeychainAccessGroup: (() -> String?)? = nil, privateAccessGroup: (() -> String?)? = nil) throws {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         #if os(macOS)
@@ -53,7 +68,33 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         }
         guard configuration.processRole != .mainApp || privateAccessGroup != nil else { throw PasscodeError.unavailable }
         self.configuration = configuration
+        self.resolveSharedKeychainAccessGroup = sharedKeychainAccessGroup
         self.resolvePrivateAccessGroup = privateAccessGroup
+    }
+
+    /// Receives short diagnostic lines. Lines never contain keys, tokens, credentials,
+    /// account identifiers or Team IDs: only operation names, scopes and OSStatus codes.
+    public func setDiagnosticsHandler(_ handler: ((String) -> Void)?) {
+        self.mutex.lock()
+        self.diagnosticsHandler = handler
+        self.tracedEvents = Set<String>()
+        self.mutex.unlock()
+    }
+
+    func trace(_ message: String, onceKey: String) {
+        self.mutex.lock()
+        let handler = self.diagnosticsHandler
+        let shouldEmit = handler != nil && self.tracedEvents.insert(onceKey).inserted
+        self.mutex.unlock()
+        if shouldEmit {
+            handler?(message)
+        }
+    }
+
+    func traceKeychain(operation: String, account: String, status: OSStatus) {
+        let isBiometric = account.hasPrefix("biometric.")
+        let message = "KEYCHAIN op=\(operation) kind=\(isBiometric ? "biometric" : "standard") scope=\(isBiometric ? "private" : "shared") status=\(status)"
+        self.trace(message, onceKey: message)
     }
 
     public var keychainScope: String? {
@@ -69,11 +110,28 @@ public final class PasscodeEnvironment: @unchecked Sendable {
         return self.configuration?.processRole == .mainApp
     }
 
-    public func sharedAccessGroup() throws -> String {
+    public var allowsAutomaticKeychainCleanup: Bool {
         self.mutex.lock()
         defer { self.mutex.unlock() }
-        guard let configuration = self.configuration else { throw PasscodeError.unavailable }
+        return self.configuration?.allowAutomaticKeychainCleanup ?? true
+    }
+
+    public func sharedAccessGroup() throws -> String {
+        self.mutex.lock()
+        let configuration = self.configuration
+        let resolver = self.resolveSharedKeychainAccessGroup
+        self.mutex.unlock()
+        guard let configuration else { throw PasscodeError.unavailable }
+        #if os(macOS)
         return configuration.appGroupIdentifier
+        #else
+        guard let group = resolver?(),
+              Self.isValidKeychainAccessGroup(group, forAppGroupIdentifier: configuration.appGroupIdentifier) else {
+            self.trace("SHARED_KEYCHAIN_ACCESS_GROUP_UNAVAILABLE", onceKey: "shared.keychain.unavailable")
+            throw PasscodeError.unavailable
+        }
+        return group
+        #endif
     }
 
     func biometricKeychainService() throws -> String {
@@ -87,6 +145,34 @@ public final class PasscodeEnvironment: @unchecked Sendable {
     }
 
     public func privateAccessGroup() throws -> String {
+        do {
+            let group = try self.checkedPrivateAccessGroup()
+            self.trace("PRIVATE_ACCESS_GROUP_RESOLVED", onceKey: "private.resolved")
+            return group
+        } catch {
+            let message = "PRIVATE_ACCESS_GROUP_UNAVAILABLE reason=\(self.privateAccessGroupFailureReason())"
+            self.trace(message, onceKey: message)
+            throw error
+        }
+    }
+
+    private func privateAccessGroupFailureReason() -> String {
+        self.mutex.lock()
+        let configuration = self.configuration
+        let resolver = self.resolvePrivateAccessGroup
+        self.mutex.unlock()
+        guard let configuration else { return "not_configured" }
+        guard configuration.processRole == .mainApp else { return "not_main_app" }
+        guard let group = resolver?(), !group.isEmpty else { return "resolver_returned_nil" }
+        #if !os(macOS)
+        if group.hasPrefix("group.") { return "group_prefix" }
+        if !Self.isValidKeychainAccessGroup(group, forAppGroupIdentifier: configuration.appGroupIdentifier) { return "suffix_mismatch" }
+        #endif
+        return "unknown"
+    }
+
+    // The checks below are the original, unmodified `privateAccessGroup()` body.
+    private func checkedPrivateAccessGroup() throws -> String {
         self.mutex.lock()
         defer { self.mutex.unlock() }
         guard let configuration = self.configuration, configuration.processRole == .mainApp else { throw PasscodeError.unavailable }
@@ -95,8 +181,7 @@ public final class PasscodeEnvironment: @unchecked Sendable {
             throw PasscodeError.unavailable
         }
         #if !os(macOS)
-        guard !group.hasPrefix("group."),
-              group.hasSuffix("." + configuration.appGroupIdentifier.dropFirst("group.".count)) else {
+        guard Self.isValidKeychainAccessGroup(group, forAppGroupIdentifier: configuration.appGroupIdentifier) else {
             throw PasscodeError.unavailable
         }
         #endif
@@ -157,6 +242,7 @@ final class PasscodeKeychain: PasscodeStorage {
         if let context { query[kSecUseAuthenticationContext as String] = context }
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
+        self.environment.traceKeychain(operation: "read", account: account, status: status)
         if status == errSecItemNotFound { return nil }
         if status == errSecUserCanceled { throw PasscodeError.cancelled }
         guard status == errSecSuccess, let data = result as? Data else { throw PasscodeError.keychain(status) }
@@ -187,6 +273,7 @@ final class PasscodeKeychain: PasscodeStorage {
         let query = try self.query(account)
         if !biometric {
             let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            self.environment.traceKeychain(operation: "update", account: account, status: status)
             if status == errSecSuccess { return }
             guard status == errSecItemNotFound else { throw PasscodeError.keychain(status) }
         }
@@ -203,6 +290,7 @@ final class PasscodeKeychain: PasscodeStorage {
             insert[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         }
         let status = SecItemAdd(insert as CFDictionary, nil)
+        self.environment.traceKeychain(operation: "add", account: account, status: status)
         if biometric, status == errSecMissingEntitlement {
             throw PasscodeError.biometricsUnavailable
         }
@@ -211,6 +299,7 @@ final class PasscodeKeychain: PasscodeStorage {
 
     func remove(_ account: String) throws {
         let status = SecItemDelete(try self.query(account) as CFDictionary)
+        self.environment.traceKeychain(operation: "delete", account: account, status: status)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw PasscodeError.keychain(status) }
     }
 }

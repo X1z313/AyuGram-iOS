@@ -144,6 +144,9 @@ private func synchronizeMarkAllUnseen(transaction: Transaction, postbox: Postbox
             if filteredIds.isEmpty {
                 return .single(ids.min()?.id)
             }
+            if AyuGhostSettings.hideRead {
+                return .single(nil)
+            }
             if peerId.namespace == Namespaces.Peer.CloudChannel {
                 guard let inputChannel = inputChannel else {
                     return .single(nil)
@@ -306,6 +309,10 @@ private func synchronizeMarkAllUnseenReactions(transaction: Transaction, postbox
         }
     }
     
+    if AyuGhostSettings.hideRead {
+        return .complete()
+    }
+
     let signal = network.request(Api.functions.messages.readReactions(flags: flags, peer: inputPeer, topMsgId: topMsgId, savedPeerId: savedPeerId))
     |> map(Optional.init)
     |> `catch` { _ -> Signal<Api.messages.AffectedHistory?, Bool> in

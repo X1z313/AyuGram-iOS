@@ -28,6 +28,10 @@ struct PeerInputActivityRecord: Equatable {
 
 private final class ManagedLocalTypingActivitiesContext {
     private var disposables: [PeerActivitySpace: (PeerInputActivityRecord, MetaDisposable)] = [:]
+
+    func activeActivities() -> [(PeerActivitySpace, MetaDisposable)] {
+        return self.disposables.map { ($0.key, $0.value.1) }
+    }
     
     func update(activities: [PeerActivitySpace: [(PeerId, PeerInputActivityRecord)]]) -> (start: [(PeerActivitySpace, PeerInputActivityRecord?, MetaDisposable)], dispose: [MetaDisposable]) {
         var start: [(PeerActivitySpace, PeerInputActivityRecord?, MetaDisposable)] = []
@@ -78,6 +82,25 @@ private final class ManagedLocalTypingActivitiesContext {
 func managedLocalTypingActivities(activities: Signal<[PeerActivitySpace: [(PeerId, PeerInputActivityRecord)]], NoError>, postbox: Postbox, network: Network, accountPeerId: PeerId) -> Signal<Void, NoError> {
     return Signal { subscriber in
         let context = Atomic(value: ManagedLocalTypingActivitiesContext())
+        let typingStatusObserver = NotificationCenter.default.addObserver(
+            forName: AyuGhostSettings.typingStatusDidChange,
+            object: nil,
+            queue: nil
+        ) { _ in
+            guard AyuGhostSettings.hideTyping else {
+                return
+            }
+            let activeActivities = context.with { $0.activeActivities() }
+            for (space, disposable) in activeActivities {
+                let threadId: Int64?
+                if case let .thread(id) = space.category {
+                    threadId = id
+                } else {
+                    threadId = nil
+                }
+                disposable.set(requestActivity(postbox: postbox, network: network, accountPeerId: accountPeerId, peerId: space.peerId, threadId: threadId, activity: nil).start())
+            }
+        }
         let disposable = activities.start(next: { activities in
             let (start, dispose) = context.with { context in
                 return context.update(activities: activities)
@@ -100,6 +123,7 @@ func managedLocalTypingActivities(activities: Signal<[PeerActivitySpace: [(PeerI
         })
         return ActionDisposable {
             disposable.dispose()
+            NotificationCenter.default.removeObserver(typingStatusObserver)
             
             context.with { context -> Void in
                 context.dispose()
@@ -142,6 +166,12 @@ private func actionFromActivity(_ activity: PeerInputActivity?) -> Api.SendMessa
 }
 
 private func requestActivity(postbox: Postbox, network: Network, accountPeerId: PeerId, peerId: PeerId, threadId: Int64?, activity: PeerInputActivity?) -> Signal<Void, NoError> {
+    // Hide outgoing input-activity updates. Keep cancellation requests flowing
+    // so Telegram can clear an activity that was sent before the setting changed.
+    if AyuGhostSettings.hideTyping, activity != nil {
+        return .complete()
+    }
+
     return postbox.transaction { transaction -> Signal<Void, NoError> in
         if let peer = transaction.getPeer(peerId) {
             if peerId == accountPeerId {

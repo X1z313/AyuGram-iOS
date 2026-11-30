@@ -82,6 +82,51 @@ API_AVAILABLE(ios(10))
 
 @end
 
+static NSString *const AppGroupResolutionSourceBundle = @"bundle";
+static NSString *const AppGroupResolutionSourceUnavailable = @"unavailable";
+
+// Candidate observed in a supplied signing result. Its per-target authorization and data
+// ownership are not established by this source, so it must never be selected automatically.
+static NSString *const AppGroupFallbackIdentifier = @"group.a8f9a973c8d7418e.1";
+
+static bool AppGroupContainerIsAvailable(NSString *identifier) {
+    if (identifier.length == 0) {
+        return false;
+    }
+    return [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:identifier] != nil;
+}
+
+@interface AppGroupResolution ()
+
+- (instancetype)initWithIdentifier:(NSString *)identifier source:(NSString *)source bundleCandidate:(NSString *)bundleCandidate bundleCandidateContainerAvailable:(bool)bundleCandidateContainerAvailable fallbackEvaluated:(bool)fallbackEvaluated fallbackContainerAvailable:(bool)fallbackContainerAvailable;
+
+@end
+
+@implementation AppGroupResolution
+
+- (instancetype)initWithIdentifier:(NSString *)identifier source:(NSString *)source bundleCandidate:(NSString *)bundleCandidate bundleCandidateContainerAvailable:(bool)bundleCandidateContainerAvailable fallbackEvaluated:(bool)fallbackEvaluated fallbackContainerAvailable:(bool)fallbackContainerAvailable {
+    self = [super init];
+    if (self != nil) {
+        _identifier = [identifier copy];
+        _source = [source copy];
+        _bundleCandidate = [bundleCandidate copy];
+        _bundleCandidateContainerAvailable = bundleCandidateContainerAvailable;
+        _fallbackEvaluated = fallbackEvaluated;
+        _fallbackContainerAvailable = fallbackContainerAvailable;
+    }
+    return self;
+}
+
+- (bool)isBundleDerived {
+    return [_source isEqualToString:AppGroupResolutionSourceBundle];
+}
+
+- (bool)containerAvailable {
+    return ![_source isEqualToString:AppGroupResolutionSourceUnavailable];
+}
+
+@end
+
 @implementation DeviceSpecificEncryptionParameters
 
 - (instancetype)initWithKey:(NSData * _Nonnull)key salt:(NSData * _Nonnull)salt {
@@ -94,6 +139,78 @@ API_AVAILABLE(ios(10))
 }
 
 @end
+
+static BOOL FileExistsForSafetyCheck(NSString *path, BOOL *stateAvailable) {
+    NSError *error = nil;
+    NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:path error:&error];
+    if (attributes != nil) {
+        *stateAvailable = YES;
+        return YES;
+    }
+
+    BOOL missingPath = ([error.domain isEqualToString:NSPOSIXErrorDomain] && error.code == ENOENT)
+        || ([error.domain isEqualToString:NSCocoaErrorDomain]
+            && (error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError));
+    *stateAvailable = missingPath;
+    return !missingPath;
+}
+
+static BOOL AccountManagerHasPersistedData(NSString *rootPath, BOOL *stateAvailable) {
+    NSString *metadataPath = [rootPath stringByAppendingPathComponent:@"accounts-metadata"];
+    BOOL metadataStateAvailable = NO;
+    BOOL metadataExists = FileExistsForSafetyCheck(metadataPath, &metadataStateAvailable);
+    if (!metadataStateAvailable) {
+        *stateAvailable = NO;
+        return YES;
+    }
+    if (metadataExists) {
+        NSError *attributesError = nil;
+        NSDictionary *attributes = [[NSFileManager defaultManager] attributesOfItemAtPath:metadataPath error:&attributesError];
+        if (attributes == nil || ![attributes[NSFileType] isEqualToString:NSFileTypeDirectory]) {
+            *stateAvailable = attributes != nil;
+            return YES;
+        }
+
+        // AccountManager persists its account list atomically and stores legacy records in
+        // ValueBox's db/db_sqlite file set. Do not treat an empty metadata directory as data.
+        NSArray<NSString *> *statePaths = @[
+            [metadataPath stringByAppendingPathComponent:@"atomic-state"],
+            [metadataPath stringByAppendingPathComponent:@"db/db_sqlite"],
+            [metadataPath stringByAppendingPathComponent:@"db/db_sqlite-wal"],
+            [metadataPath stringByAppendingPathComponent:@"db/db_sqlite-shm"],
+            [metadataPath stringByAppendingPathComponent:@"db/db_sqlite-open-failures"]
+        ];
+        for (NSString *path in statePaths) {
+            BOOL pathStateAvailable = NO;
+            if (FileExistsForSafetyCheck(path, &pathStateAvailable)) {
+                *stateAvailable = pathStateAvailable;
+                return YES;
+            }
+            if (!pathStateAvailable) {
+                *stateAvailable = NO;
+                return YES;
+            }
+        }
+    }
+
+    // AccountManager stores each account under accountRecordIdPathName(id), which is
+    // "account-<id>". A root account directory is persisted account data even if metadata
+    // is missing or damaged; never generate a replacement key over it.
+    NSError *contentsError = nil;
+    NSArray<NSString *> *rootContents = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:rootPath error:&contentsError];
+    if (rootContents == nil) {
+        *stateAvailable = NO;
+        return YES;
+    }
+    for (NSString *name in rootContents) {
+        if ([name hasPrefix:@"account-"]) {
+            *stateAvailable = YES;
+            return YES;
+        }
+    }
+    *stateAvailable = YES;
+    return NO;
+}
 
 @implementation BuildConfig
 
@@ -217,6 +334,30 @@ API_AVAILABLE(ios(10))
     NSString *bundleSeedID = [[components objectEnumerator] nextObject];
     CFRelease(result);
     return bundleSeedID;
+}
+
++ (AppGroupResolution * _Nonnull)resolveAppGroupForBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
+    NSString *bundleCandidate = [@"group." stringByAppendingString:baseAppBundleId];
+    if (AppGroupContainerIsAvailable(bundleCandidate)) {
+        return [[AppGroupResolution alloc] initWithIdentifier:bundleCandidate source:AppGroupResolutionSourceBundle bundleCandidate:bundleCandidate bundleCandidateContainerAvailable:true fallbackEvaluated:false fallbackContainerAvailable:false];
+    }
+    BOOL fallbackContainerAvailable = AppGroupContainerIsAvailable(AppGroupFallbackIdentifier);
+    NSLog(@"ERROR APP_GROUP_FALLBACK_REFUSED candidate=%@ containerAvailable=%@", AppGroupFallbackIdentifier, fallbackContainerAvailable ? @"yes" : @"no");
+    // A container being visible to this process does not prove that every target is entitled
+    // to it or that it contains only this app's data.
+    return [[AppGroupResolution alloc] initWithIdentifier:bundleCandidate source:AppGroupResolutionSourceUnavailable bundleCandidate:bundleCandidate bundleCandidateContainerAvailable:false fallbackEvaluated:true fallbackContainerAvailable:fallbackContainerAvailable];
+}
+
++ (NSString * _Nonnull)appGroupIdentifierForBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
+    return [self resolveAppGroupForBaseAppBundleId:baseAppBundleId].identifier;
+}
+
++ (NSString * _Nullable)keychainAccessGroupForAppGroupIdentifier:(NSString * _Nonnull)appGroupIdentifier {
+    NSString *prefix = @"group.";
+    if (![appGroupIdentifier hasPrefix:prefix] || appGroupIdentifier.length <= prefix.length) {
+        return nil;
+    }
+    return [self keychainAccessGroupForBaseAppBundleId:[appGroupIdentifier substringFromIndex:prefix.length]];
 }
 
 + (NSString * _Nullable)keychainAccessGroupForBaseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
@@ -365,9 +506,15 @@ API_AVAILABLE(ios(10))
     return result;
 }
 
-+ (DeviceSpecificEncryptionParameters * _Nonnull)deviceSpecificEncryptionParameters:(NSString * _Nonnull)rootPath baseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
++ (DeviceSpecificEncryptionParameters * _Nullable)deviceSpecificEncryptionParameters:(NSString * _Nonnull)rootPath baseAppBundleId:(NSString * _Nonnull)baseAppBundleId {
     CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
     
+    NSError *rootPathError = nil;
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:rootPath withIntermediateDirectories:YES attributes:nil error:&rootPathError]) {
+        NSLog(@"ERROR TEMPKEY_ROOT_UNAVAILABLE");
+        return nil;
+    }
+
     NSString *filePath = [rootPath stringByAppendingPathComponent:@".tempkey"];
     //NSString *encryptedPath = [rootPath stringByAppendingPathComponent:@".tempkeyEncrypted"];
     
@@ -377,9 +524,8 @@ API_AVAILABLE(ios(10))
     // writer would win, leaving the other's freshly keyed database unreadable. Serialize
     // the read-generate-write sequence with an advisory lock held across the whole step.
     NSString *lockPath = [rootPath stringByAppendingPathComponent:@".tempkey.lock"];
-    // Bounded: the holder may be suspended by iOS between taking and releasing the lock,
-    // and a blocked waiter would stall the app's launch or burn an extension's budget. After
-    // ~2 s proceed unlocked, which is what this code always did before the lock existed.
+    // Bounded: if the lock is not acquired, an existing 48-byte key may still be read,
+    // but no key may be generated or upgraded without the lock.
     int lockFd = open([lockPath fileSystemRepresentation], O_CREAT | O_RDWR | O_CLOEXEC, S_IRUSR | S_IWUSR);
     BOOL locked = NO;
     if (lockFd >= 0) {
@@ -394,30 +540,56 @@ API_AVAILABLE(ios(10))
             usleep(20 * 1000);
         }
         if (!locked) {
-            NSLog(@"deviceSpecificEncryptionParameters: proceeding without the key lock");
+            NSLog(@"ERROR TEMPKEY_LOCK_UNAVAILABLE");
         }
     }
     
-    NSData *currentData = [NSData dataWithContentsOfFile:filePath];
-    NSData *resultData = nil;
-    if (currentData != nil && currentData.length == 32 + 16) {
-        resultData = currentData;
+    BOOL keyStateAvailable = NO;
+    BOOL keyFileExists = FileExistsForSafetyCheck(filePath, &keyStateAvailable);
+    NSData *currentData = keyFileExists ? [NSData dataWithContentsOfFile:filePath] : nil;
+    if (keyFileExists && currentData == nil) {
+        keyStateAvailable = NO;
     }
-    if (resultData == nil) {
-        NSMutableData *randomData = [[NSMutableData alloc] initWithLength:32 + 16];
-        if (SecRandomCopyBytes(kSecRandomDefault, randomData.length, randomData.mutableBytes) != errSecSuccess) {
-            // This buffer becomes the database key and is persisted; it must never
-            // be left at the all-zero contents initWithLength: gave it. arc4random_buf
-            // cannot fail.
-            arc4random_buf(randomData.mutableBytes, randomData.length);
+    NSData *resultData = nil;
+    if (!keyStateAvailable) {
+        NSLog(@"ERROR TEMPKEY_STATE_UNAVAILABLE");
+    } else if (currentData.length == 32 + 16) {
+        resultData = currentData;
+    } else if (currentData != nil && currentData.length != 32) {
+        NSLog(@"ERROR TEMPKEY_FORMAT_INVALID");
+    } else if (locked) {
+        BOOL databaseStateAvailable = YES;
+        BOOL hasDatabase = NO;
+        if (currentData.length != 32) {
+            hasDatabase = AccountManagerHasPersistedData(rootPath, &databaseStateAvailable);
         }
-        if (currentData != nil && currentData.length == 32) { // upgrade key with salt
-            [currentData getBytes:randomData.mutableBytes length:32];
+        if (databaseStateAvailable && (currentData.length == 32 || (!keyFileExists && !hasDatabase))) {
+            NSMutableData *randomData = [[NSMutableData alloc] initWithLength:32 + 16];
+            if (SecRandomCopyBytes(kSecRandomDefault, randomData.length, randomData.mutableBytes) != errSecSuccess) {
+                // This buffer becomes the database key and is persisted; it must never
+                // be left at the all-zero contents initWithLength: gave it. arc4random_buf
+                // cannot fail.
+                arc4random_buf(randomData.mutableBytes, randomData.length);
+            }
+            if (currentData.length == 32) {
+                [currentData getBytes:randomData.mutableBytes length:32];
+            }
+            resultData = randomData;
+        } else if (!databaseStateAvailable) {
+            NSLog(@"ERROR TEMPKEY_DATABASE_STATE_UNAVAILABLE");
+        } else if (hasDatabase) {
+            NSLog(@"ERROR TEMPKEY_MISSING_FOR_EXISTING_DATABASE");
         }
-        resultData = randomData;
-        // Atomic: a reader that does not take the lock (older builds) must never see a
-        // torn write, which is indistinguishable from "no key yet".
-        [resultData writeToFile:filePath atomically:true];
+    } else if (keyStateAvailable && currentData.length != 32 + 16) {
+        NSLog(@"ERROR TEMPKEY_LOCK_REQUIRED");
+    }
+
+    if (resultData != nil && currentData.length != 32 + 16) {
+        // Atomic: a reader that does not take the lock must never see a torn key.
+        if (![resultData writeToFile:filePath atomically:true]) {
+            NSLog(@"ERROR TEMPKEY_WRITE_FAILED");
+            resultData = nil;
+        }
     }
     
     if (lockFd >= 0) {
@@ -455,6 +627,10 @@ API_AVAILABLE(ios(10))
     CFAbsoluteTime endTime = CFAbsoluteTimeGetCurrent();
     NSLog(@"deviceSpecificEncryptionParameters took %f ms", (endTime - startTime) * 1000.0);
     
+    if (resultData == nil) {
+        return nil;
+    }
+
     NSData *key = [resultData subdataWithRange:NSMakeRange(0, 32)];
     NSData *salt = [resultData subdataWithRange:NSMakeRange(32, 16)];
     return [[DeviceSpecificEncryptionParameters alloc] initWithKey:key salt:salt];

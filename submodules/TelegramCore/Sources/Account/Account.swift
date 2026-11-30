@@ -313,7 +313,7 @@ public func accountWithId(accountManager: AccountManager<TelegramAccountManagerT
         isReadOnly: false,
         useCopy: false,
         useCaches: !supplementary,
-        removeDatabaseOnError: !supplementary
+        removeDatabaseOnError: false
     )
     
     return postbox

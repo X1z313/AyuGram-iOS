@@ -175,7 +175,7 @@ public final class StorageBox {
             
             var valueBox: SqliteValueBox?
             for i in 0 ..< 3 {
-                if let valueBoxValue = SqliteValueBox(basePath: basePath + "/db", queue: queue, isTemporary: false, isReadOnly: false, useCaches: isMainProcess, removeDatabaseOnError: isMainProcess, encryptionParameters: nil, upgradeProgress: { _ in }) {
+                if let valueBoxValue = SqliteValueBox(basePath: basePath + "/db", queue: queue, isTemporary: false, isReadOnly: false, useCaches: isMainProcess, removeDatabaseOnError: false, encryptionParameters: nil, upgradeProgress: { _ in }) {
                     valueBox = valueBoxValue
                     break
                 } else {
@@ -184,12 +184,6 @@ public final class StorageBox {
                     
                     Thread.sleep(forTimeInterval: 0.1 + 0.5 * Double(i))
                 }
-            }
-            
-            if valueBox == nil, isMainProcess {
-                postboxLog("Removing value box at \(basePath + "/db")")
-                let _ = try? FileManager.default.removeItem(atPath: databasePath)
-                valueBox = SqliteValueBox(basePath: databasePath, queue: queue, isTemporary: false, isReadOnly: false, useCaches: isMainProcess, removeDatabaseOnError: isMainProcess, encryptionParameters: nil, upgradeProgress: { _ in })
             }
             
             guard let valueBox = valueBox else {

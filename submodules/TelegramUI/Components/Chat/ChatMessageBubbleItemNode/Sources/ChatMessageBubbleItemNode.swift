@@ -826,6 +826,8 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
     private var ephemeralBadgeBackgroundNode: ASImageNode?
     private var ephemeralBadgeTextNode: TextNode?
     private var ephemeralBadgeIconNode: UIImageView?
+    private var ephemeralBadgeAppliedColor: UIColor?
+    private var ephemeralBadgeWasDeleted: Bool?
 
     private var credibilityIconView: ComponentHostView<Empty>?
     private var credibilityIconComponent: EmojiStatusComponent?
@@ -1802,6 +1804,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         let ephemeralBadgeMessage = content.first(where: { message, _ in
             return Namespaces.Message.allEphemeral.contains(message.id.namespace) || Namespaces.Message.allWelcomeMessages.contains(message.id.namespace)
         })?.0
+        let isDeletedMessage = content.contains(where: { message, _ in
+            return message.attributes.contains(where: { $0 is AyuDeletedMessageAttribute })
+        })
         let isEphemeralMessage = ephemeralBadgeMessage != nil
         let isEphemeralBroadcastMessage: Bool
         if isEphemeralMessage, let channel = firstMessage.peers[firstMessage.id.peerId] as? TelegramChannel, case .broadcast = channel.info {
@@ -1815,7 +1820,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         let ephemeralBadgeIconSpacing: CGFloat = 3.0
 
         let ephemeralBadgeText: String?
-        if let subject = item.associatedData.subject, case let .messageOptions(_, _, info) = subject, case .forward = info {
+        if isDeletedMessage {
+            ephemeralBadgeText = "Удалено"
+        } else if let subject = item.associatedData.subject, case let .messageOptions(_, _, info) = subject, case .forward = info {
             ephemeralBadgeText = nil
         } else if isEphemeralMessage {
             if incoming {
@@ -2673,7 +2680,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         var authorVerificationIcon: EmojiStatusComponent.Content?
         
         let displayEphemeralBadge: Bool
-        if ephemeralBadgeText != nil && !mergedTop.merged && !hidesHeaders && item.message.adAttribute == nil {
+        if ephemeralBadgeText != nil && (isDeletedMessage || !mergedTop.merged) && !hidesHeaders && item.message.adAttribute == nil {
             if let backgroundHiding, case .always = backgroundHiding {
                 displayEphemeralBadge = false
             } else {
@@ -3250,7 +3257,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             }
 
             if displayEphemeralBadge, let ephemeralBadgeText {
-                let textColor = incoming ? UIColor(rgb: 0x49a355) : messageTheme.secondaryTextColor
+                let textColor: UIColor
+                if isDeletedMessage {
+                    textColor = UIColor(rgb: UInt32(bitPattern: AyuGhostSettings.deletedMessageMarkerColor.rgb))
+                } else {
+                    textColor = incoming ? UIColor(rgb: 0x49a355) : messageTheme.secondaryTextColor
+                }
                 let attributedString = NSAttributedString(string: ephemeralBadgeText, font: inlineBotPrefixFont, textColor: textColor)
                 let reservedWidth = ephemeralBadgeIconSize.width + ephemeralBadgeIconSpacing + ephemeralBadgeHorizontalInset * 2.0
                 let sizeAndApply = ephemeralBadgeLayout(TextNodeLayoutArguments(attributedString: attributedString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, maximumNodeWidth - layoutConstants.text.bubbleInsets.left - layoutConstants.text.bubbleInsets.right - reservedWidth), height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
@@ -4394,6 +4406,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         guard let strongSelf = selfReference.value else {
             return
         }
+        let isDeletedMessage = item.content.contains(where: { message, _ in
+            return message.attributes.contains(where: { $0 is AyuDeletedMessageAttribute })
+        })
         
         strongSelf.currentInputParams = inputParams
         strongSelf.currentApplyParams = applyInfo
@@ -5268,7 +5283,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             ephemeralBadgeTextNode.displaysAsynchronously = !item.presentationData.isPreview && !item.presentationData.theme.theme.forceSync
 
             let messageTheme = incoming ? item.presentationData.theme.theme.chat.message.incoming : item.presentationData.theme.theme.chat.message.outgoing
-            let textColor = incoming ? UIColor(rgb: 0x49a355) : messageTheme.secondaryTextColor
+            let textColor: UIColor
+            if isDeletedMessage {
+                textColor = UIColor(rgb: UInt32(bitPattern: AyuGhostSettings.deletedMessageMarkerColor.rgb))
+            } else {
+                textColor = incoming ? UIColor(rgb: 0x49a355) : messageTheme.secondaryTextColor
+            }
             let backgroundColor = textColor.withMultipliedAlpha(0.1)
             let backgroundFrame = CGRect(origin: CGPoint(x: contentOrigin.x + layoutConstants.text.bubbleInsets.left, y: layoutConstants.bubble.contentInsets.top + ephemeralBadgeOriginY), size: ephemeralBadgeNodeSizeApply.1)
             let iconFrame = CGRect(origin: CGPoint(x: backgroundFrame.minX + ephemeralBadgeHorizontalInset, y: floorToScreenPixels(backgroundFrame.midY - ephemeralBadgeIconSize.height * 0.5)), size: ephemeralBadgeIconSize)
@@ -5297,8 +5317,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 backgroundNode.isUserInteractionEnabled = false
                 strongSelf.ephemeralBadgeBackgroundNode = backgroundNode
             }
-            if themeUpdated || backgroundNode.image == nil {
+            if themeUpdated || backgroundNode.image == nil || strongSelf.ephemeralBadgeAppliedColor != backgroundColor {
                 backgroundNode.image = generateStretchableFilledCircleImage(radius: backgroundFrame.height * 0.5, color: backgroundColor)
+                strongSelf.ephemeralBadgeAppliedColor = backgroundColor
             }
             if backgroundNode.supernode == nil {
                 strongSelf.clippingNode.insertSubnode(backgroundNode, belowSubnode: ephemeralBadgeTextNode)
@@ -5320,8 +5341,13 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 iconNode.contentMode = .scaleAspectFit
                 strongSelf.ephemeralBadgeIconNode = iconNode
             }
-            if themeUpdated || iconNode.image == nil {
-                iconNode.image = UIImage(bundleImageName: "Chat/Message/Hidden")?.withRenderingMode(.alwaysTemplate)
+            if themeUpdated || iconNode.image == nil || strongSelf.ephemeralBadgeWasDeleted != isDeletedMessage {
+                if isDeletedMessage {
+                    iconNode.image = UIImage(systemName: "trash.fill")?.withRenderingMode(.alwaysTemplate)
+                } else {
+                    iconNode.image = UIImage(bundleImageName: "Chat/Message/Hidden")?.withRenderingMode(.alwaysTemplate)
+                }
+                strongSelf.ephemeralBadgeWasDeleted = isDeletedMessage
             }
             iconNode.tintColor = textColor
             if iconNode.superview == nil {
@@ -5338,6 +5364,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             if animation.isAnimated {
                 if let backgroundNode = strongSelf.ephemeralBadgeBackgroundNode {
                     strongSelf.ephemeralBadgeBackgroundNode = nil
+                    strongSelf.ephemeralBadgeAppliedColor = nil
                     backgroundNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.1, removeOnCompletion: false, completion: { [weak backgroundNode] _ in
                         backgroundNode?.removeFromSupernode()
                     })
@@ -5350,6 +5377,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                 }
                 if let iconNode = strongSelf.ephemeralBadgeIconNode {
                     strongSelf.ephemeralBadgeIconNode = nil
+                    strongSelf.ephemeralBadgeWasDeleted = nil
                     iconNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.1, removeOnCompletion: false, completion: { [weak iconNode] _ in
                         iconNode?.removeFromSuperview()
                     })
@@ -5357,10 +5385,12 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
             } else {
                 strongSelf.ephemeralBadgeBackgroundNode?.removeFromSupernode()
                 strongSelf.ephemeralBadgeBackgroundNode = nil
+                strongSelf.ephemeralBadgeAppliedColor = nil
                 strongSelf.ephemeralBadgeTextNode?.removeFromSupernode()
                 strongSelf.ephemeralBadgeTextNode = nil
                 strongSelf.ephemeralBadgeIconNode?.removeFromSuperview()
                 strongSelf.ephemeralBadgeIconNode = nil
+                strongSelf.ephemeralBadgeWasDeleted = nil
             }
         }
             

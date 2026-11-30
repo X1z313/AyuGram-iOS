@@ -284,6 +284,21 @@ extension ReplayContext {
         deletedMessageIds.append(contentsOf: ids.map { .global($0) })
     }
     
+    func applyMarkMessagesDeletedWithGlobalIds(_ ids: [Int32]) {
+        self.applyMarkMessagesDeleted(transaction.messageIdsForGlobalIds(ids))
+    }
+
+    func applyMarkMessagesDeleted(_ ids: [MessageId]) {
+        for id in ids {
+            transaction.updateMessage(id) { message in
+                guard !message.attributes.contains(where: { $0 is AyuDeletedMessageAttribute }) else {
+                    return .skip
+                }
+                return .update(StoreMessage(updating: message, attributes: message.attributes + [AyuDeletedMessageAttribute()], tags: message.tags))
+            }
+        }
+    }
+
     func applyDeleteMessages(_ ids: [MessageId]) {
         _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: { id, add, remove in
             self.addMessageThreadStatsDifference(threadKey: id, remove: remove, addedMessagePeer: nil, addedMessageId: nil, isOutgoing: false)

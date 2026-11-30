@@ -139,11 +139,14 @@ public let telegramPostboxSeedConfiguration: SeedConfiguration = {
             }
             var previousRichText: RichTextMessageAttribute?
             var previousEphemeralReplacement: EphemeralReplacementMessageAttribute?
+            var previousAyuDeletedMessage: AyuDeletedMessageAttribute?
             for attribute in previous {
                 if let attribute = attribute as? RichTextMessageAttribute {
                     previousRichText = attribute
                 } else if let attribute = attribute as? EphemeralReplacementMessageAttribute {
                     previousEphemeralReplacement = attribute
+                } else if let attribute = attribute as? AyuDeletedMessageAttribute {
+                    previousAyuDeletedMessage = attribute
                 }
             }
             
@@ -186,6 +189,9 @@ public let telegramPostboxSeedConfiguration: SeedConfiguration = {
             }
             if let previousEphemeralReplacement, !updated.contains(where: { $0 is EphemeralReplacementMessageAttribute }) {
                 updated.append(previousEphemeralReplacement)
+            }
+            if let previousAyuDeletedMessage, !updated.contains(where: { $0 is AyuDeletedMessageAttribute }) {
+                updated.append(previousAyuDeletedMessage)
             }
         },
         decodeMessageThreadInfo: { entry in

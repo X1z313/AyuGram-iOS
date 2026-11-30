@@ -119,6 +119,7 @@ private var declaredEncodables: Void = {
     declareEncodable(BoostCountMessageAttribute.self, f: { BoostCountMessageAttribute(decoder: $0) })
     declareEncodable(ParticipantRankMessageAttribute.self, f: { ParticipantRankMessageAttribute(decoder: $0) })
     declareEncodable(NotificationInfoMessageAttribute.self, f: { NotificationInfoMessageAttribute(decoder: $0) })
+    declareEncodable(AyuDeletedMessageAttribute.self, f: { AyuDeletedMessageAttribute(decoder: $0) })
     declareEncodable(TelegramMediaAction.self, f: { TelegramMediaAction(decoder: $0) })
     declareEncodable(TelegramPeerNotificationSettings.self, f: { TelegramPeerNotificationSettings(decoder: $0) })
     declareEncodable(CachedUserData.self, f: { CachedUserData(decoder: $0) })
@@ -262,36 +263,15 @@ public func rootPathForBasePath(_ appGroupPath: String) -> String {
     return appGroupPath + "/telegram-data"
 }
 
-public func performAppGroupUpgrades(appGroupPath: String, rootPath: String) {
-    DispatchQueue.global(qos: .default).async {
-        let _ = try? FileManager.default.createDirectory(at: URL(fileURLWithPath: rootPath), withIntermediateDirectories: true, attributes: nil)
-
-        if let items = FileManager.default.enumerator(at: URL(fileURLWithPath: appGroupPath), includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants], errorHandler: nil) {
-            let allowedDirectories: [String] = [
-                "telegram-data",
-                "Library"
-            ]
-
-            for url in items {
-                guard let url = url as? URL else {
-                    continue
-                }
-                if let isDirectory = try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory, isDirectory {
-                    if !allowedDirectories.contains(url.lastPathComponent) {
-                        let _ = try? FileManager.default.removeItem(at: url)
-                    }
-                }
-            }
-        }
-    }
-    
+public func performAppGroupUpgrades(appGroupPath _: String, rootPath: String) {
     do {
         var resourceValues = URLResourceValues()
         resourceValues.isExcludedFromBackup = true
         var mutableUrl = URL(fileURLWithPath: rootPath)
         try mutableUrl.setResourceValues(resourceValues)
     } catch let e {
-        print("\(e)")
+        postboxLog("Could not update Telegram data backup attribute: \(e)")
+        postboxLogSync()
     }
 }
 
@@ -449,28 +429,6 @@ public func managedCleanupAccounts(networkArguments: NetworkInitializationArgume
                 disposable.set(cleanupAccount(networkArguments: networkArguments, accountManager: accountManager, id: id, encryptionParameters: encryptionParameters, attributes: attributes, rootPath: rootPath, auxiliaryMethods: auxiliaryMethods).start())
             }
             
-            var validPaths = Set<String>()
-            for record in view.records {
-                if let temporarySessionId = record.temporarySessionId, temporarySessionId != currentTemporarySessionId {
-                    continue
-                }
-                validPaths.insert("\(accountRecordIdPathName(record.id))")
-            }
-            if let record = view.currentAuthAccount {
-                validPaths.insert("\(accountRecordIdPathName(record.id))")
-            }
-            
-            DispatchQueue.global(qos: .utility).async {
-                if let files = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: rootPath), includingPropertiesForKeys: [], options: []) {
-                    for url in files {
-                        if url.lastPathComponent.hasPrefix("account-") {
-                            if !validPaths.contains(url.lastPathComponent) {
-                                try? FileManager.default.removeItem(at: url)
-                            }
-                        }
-                    }
-                }
-            }
         })
         
         return ActionDisposable {

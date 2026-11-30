@@ -1821,7 +1821,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
 
         let ephemeralBadgeText: String?
         if isDeletedMessage {
-            ephemeralBadgeText = "Deleted"
+            ephemeralBadgeText = "Удалено"
         } else if let subject = item.associatedData.subject, case let .messageOptions(_, _, info) = subject, case .forward = info {
             ephemeralBadgeText = nil
         } else if isEphemeralMessage {
@@ -2680,7 +2680,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         var authorVerificationIcon: EmojiStatusComponent.Content?
         
         let displayEphemeralBadge: Bool
-        if ephemeralBadgeText != nil && !mergedTop.merged && !hidesHeaders && item.message.adAttribute == nil {
+        if ephemeralBadgeText != nil && (isDeletedMessage || !mergedTop.merged) && !hidesHeaders && item.message.adAttribute == nil {
             if let backgroundHiding, case .always = backgroundHiding {
                 displayEphemeralBadge = false
             } else {

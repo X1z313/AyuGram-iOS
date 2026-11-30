@@ -4406,6 +4406,9 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
         guard let strongSelf = selfReference.value else {
             return
         }
+        let isDeletedMessage = item.content.contains(where: { message, _ in
+            return message.attributes.contains(where: { $0 is AyuDeletedMessageAttribute })
+        })
         
         strongSelf.currentInputParams = inputParams
         strongSelf.currentApplyParams = applyInfo
